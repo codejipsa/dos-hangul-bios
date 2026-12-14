@@ -64,6 +64,19 @@ For MDIR III, set **한글코드 (Hangul code)** to **완성형 (wansung)** in M
   SETUP) show broken Hangul, just like Hangul DOS did. Run `HANBIOS E` to
   switch to an English screen and `HANBIOS H` to go back (the old `ENG` and
   `HAN` commands).
+- Programs that switch the card themselves (for example DOOM) can leave a
+  broken screen on start or exit. Run `HANBIOS OFF` before them to let
+  HANBIOS rest, and `HANBIOS ON` after them to get Hangul back. A batch file:
+
+  ```
+  @ECHO OFF
+  C:\HANBIOS OFF
+  CD \DOOMS
+  DOOM.EXE %1 %2 %3
+  CD \
+  PAUSE
+  C:\HANBIOS ON
+  ```
 - Uses about 140 KB of conventional memory (mostly the font).
 - Tested on FreeDOS 1.4 in VMware Workstation. Real hardware is not tested yet.
 
@@ -150,6 +163,9 @@ MDIR III는 MSET에서 **한글코드**를 **완성형**으로 맞춰 주세요.
 - 선 문자로 상자를 그리는 영문 프로그램(예: 둠 SETUP)은 그 시절 한글 도스처럼
   테두리가 "괴괴괴"로 보입니다. `HANBIOS E`로 영문 화면, `HANBIOS H`로 한글
   화면으로 돌아옵니다(그 시절 `ENG`, `HAN` 명령).
+- 둠처럼 화면 카드를 직접 바꾸는 프로그램은 켜거나 끌 때 화면이 깨질 수
+  있습니다. 실행 전에 `HANBIOS OFF`로 쉬게 하고, 끝난 뒤 `HANBIOS ON`으로
+  한글 화면을 되찾습니다. 배치 파일 예는 위 영어 설명의 DOOM.BAT과 같습니다.
 - 기본 메모리를 약 140KB 씁니다(대부분 글꼴).
 - VMware Workstation의 FreeDOS 1.4에서 시험했습니다. 실제 옛날 PC에서는
   아직 시험하지 않았습니다.

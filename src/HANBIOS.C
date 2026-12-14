@@ -30,7 +30,8 @@ typedef void (__interrupt __far *ISR)();
 
 static ISR old10, old1c, old2f, old16;
 static unsigned char hanMode, compOn, comp[2];
-static unsigned char engMode;          /* 1 = English screen: no Hangul pairs (like ENG of Hangul DOS) */
+static unsigned char engMode;
+static volatile unsigned char sleeping; /* 1 = HANBIOS OFF: real text mode, everything passed on */          /* 1 = English screen: no Hangul pairs (like ENG of Hangul DOS) */
 static unsigned fontSeg;
 static unsigned char romfont[4096];
 static unsigned char shadow[COLS * ROWS * 2];
@@ -53,7 +54,29 @@ static void text_state(void)          /* CPU sees B800 as plain memory */
   gc(6, 0x0D);                          /* graphics, map B8000-BFFFF */
 }
 
-static void real10(union REGS *r) { passthru = 1; int86(0x10, r, r); passthru = 0; }
+/* Real BIOS mode set. Plain INT 10h in asm: this can run inside our
+ * INT 10h handler on the caller's stack (SS != DS), where int86() is unsafe. */
+static unsigned r10ax;
+static void real10(union REGS *r)
+{
+  r10ax = r->x.ax;
+  passthru = 1;
+  _asm {
+    push bp
+    push si
+    push di
+    push es
+    push ds
+    mov ax, r10ax
+    int 10h
+    pop ds
+    pop es
+    pop di
+    pop si
+    pop bp
+  }
+  passthru = 0;
+}
 
 /* Saved VGA state of our screen. Some programs (MDIR, MSET...) poke the
  * VGA ports directly as if the card were in text mode; we put it back. */
@@ -271,7 +294,7 @@ static void __interrupt __far int10(union INTPACK r)
 {
   unsigned i, n;
   int row, col;
-  if (passthru) _chain_intr(old10);
+  if (passthru || sleeping) _chain_intr(old10);
   if (!active) {
     if (r.h.ah == 0 && ((r.h.al & 0x7F) == 3 || (r.h.al & 0x7F) == 2)) { set_mode(!(r.h.al & 0x80)); return; }
     _chain_intr(old10);
@@ -339,6 +362,7 @@ static void __interrupt __far int10(union INTPACK r)
 
 static void __interrupt __far int1c(void)
 {
+  if (sleeping) _chain_intr(old1c);
   if (active && !busy) {
     unsigned char g6;
     outp(0x3CE, 6); g6 = (unsigned char)inp(0x3CF);
@@ -361,6 +385,12 @@ static void __interrupt __far int2f(union INTPACK r)
 {
   if (r.h.ah == 0xC7 && r.h.al == 0) { r.h.al = 0xFF; r.w.bx = 0x4842; return; }
   if (r.h.ah == 0xC7 && r.h.al == 1) { engMode = r.h.bl ? 1 : 0; forceAll = 1; return; }
+  if (r.h.ah == 0xC7 && r.h.al == 2) {          /* BL=1: OFF (sleep), BL=0: ON */
+    /* only flags here; the caller then sets mode 3 through INT 10h */
+    if (r.h.bl) { sleeping = 1; active = 0; hanMode = 0; compOn = 0; }
+    else { sleeping = 0; active = 0; }
+    return;
+  }
   _chain_intr(old2f);
 }
 
@@ -519,6 +549,7 @@ static void old16_call(void)
 static void __interrupt __far int16(union INTPACK r)
 {
   unsigned char f = r.h.ah;
+  if (sleeping) _chain_intr(old16);
   if (f == 0x00 || f == 0x10) {
     while (qHead == qTail) { kIn = (unsigned)f << 8; old16_call(); han_handle(kOut); }
     r.w.ax = keyQ[qHead]; qHead = (unsigned char)((qHead + 1) & 31);
@@ -587,6 +618,15 @@ int main(int argc, char **argv)
   if (r.h.al == 0xFF && r.x.bx == 0x4842) {
     if (argc > 1) {
       char c = argv[1][0] == '/' || argv[1][0] == '-' ? argv[1][1] : argv[1][0];
+      if ((c == 'o' || c == 'O') && argv[1][1 + (argv[1][0] == '/' || argv[1][0] == '-')] != 0) {
+        char d = argv[1][2 + (argv[1][0] == '/' || argv[1][0] == '-')];
+        r.x.ax = 0xC702; r.h.bl = (unsigned char)(d == 'f' || d == 'F');
+        if (r.h.bl) say("HANBIOS OFF (HANBIOS ON = Hangul again)\r\n");
+        int86(0x2F, &r, &r);
+        { union REGS m; m.x.ax = 0x0003; int86(0x10, &m, &m); }
+        if (!r.h.bl) say("\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA ON\r\n");
+        return 0;
+      }
       if (c == 'e' || c == 'E' || c == 'h' || c == 'H') {
         r.x.ax = 0xC701; r.h.bl = (unsigned char)(c == 'e' || c == 'E');
         int86(0x2F, &r, &r);
