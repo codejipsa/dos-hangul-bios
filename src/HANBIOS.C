@@ -624,7 +624,7 @@ int main(int argc, char **argv)
         if (r.h.bl) say("HANBIOS OFF (HANBIOS ON = Hangul again)\r\n");
         int86(0x2F, &r, &r);
         { union REGS m; m.x.ax = 0x0003; int86(0x10, &m, &m); }
-        if (!r.h.bl) say("\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA ON\r\n");
+        if (!r.h.bl) say("\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA ON (C) \xC4\xDA\xB5\xE5\xC1\xFD\xBB\xE7\r\n");
         return 0;
       }
       if (c == 'e' || c == 'E' || c == 'h' || c == 'H') {
