@@ -627,7 +627,7 @@ int main(int argc, char **argv)
   _dos_setvect(0x16, (ISR)int16);
 
   {
-    static const char msg[] = "\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA \xC4\xD1\xC1\xFC! (HANBIOS)\r\n";
+    static const char msg[] = "\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA \xC4\xD1\xC1\xFC! (HANBIOS) (C) \xC4\xDA\xB5\xE5\xC1\xFD\xBB\xE7\r\n";
     for (i = 0; msg[i]; i++) { r.h.ah = 0x0E; r.h.al = msg[i]; r.h.bh = 0; int86(0x10, &r, &r); }
   }
 
