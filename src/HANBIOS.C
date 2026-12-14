@@ -1,0 +1,451 @@
+/* Copyright 2026 codejipsa - Licensed under the Apache License, Version 2.0
+ *
+ * HANBIOS: a small Korean (Hangul, KS X 1001 / EUC-KR) screen driver for DOS.
+ *
+ * Programs keep writing to the text screen at B800 as usual. The VGA is
+ * really in 640x480 graphics mode (mode 12h):
+ *   - the CPU window at B800 (32K) maps to plane offset 0..7FFF, so text
+ *     writes land there and can be read back like normal text memory;
+ *   - the picture is shown from plane offset 8000 (CRTC start address),
+ *     400 lines tall = 25 rows of 16 pixels.
+ * A timer hook redraws changed rows: two-byte Hangul with a 16x16 font,
+ * everything else with the VGA ROM 8x16 font. INT 10h text functions are
+ * done here on the B800 buffer.
+ *
+ * Build: wcl -ms -0 -os HANBIOS.C   (Open Watcom)
+ * Use:   HANBIOS        (needs HANFONT.BIN next to HANBIOS.EXE)
+ */
+#include <dos.h>
+#include <conio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <fcntl.h>
+
+#define COLS 80
+#define ROWS 25
+#define SHOWBASE 0x8000u
+#define FONT_ROWS 37          /* A1..AC (12) + B0..C8 (25) */
+
+typedef void (__interrupt __far *ISR)();
+
+static ISR old10, old1c, old2f;
+static unsigned fontSeg;
+static unsigned char romfont[4096];
+static unsigned char shadow[COLS * ROWS * 2];
+static unsigned char cur[COLS * ROWS * 2];
+static volatile unsigned char busy, passthru, active, blinkOff = 1, forceAll;
+static unsigned char tick, curShown, lastCurRow = 0xFF, curTop = 14, curBot = 15;
+
+#define BDA ((unsigned char __far *)MK_FP(0x40, 0))
+#define VTXT ((unsigned __far *)MK_FP(0xB800, 0))
+
+/* ------------------------------------------------------------ vga */
+static void gc(unsigned char i, unsigned char v) { outp(0x3CE, i); outp(0x3CF, v); }
+static void seq(unsigned char i, unsigned char v) { outp(0x3C4, i); outp(0x3C5, v); }
+static void crtc(unsigned char i, unsigned char v) { outp(0x3D4, i); outp(0x3D5, v); }
+
+static void text_state(void)          /* CPU sees B800 as plain memory */
+{
+  gc(5, 0x00); gc(1, 0x00); gc(3, 0x00); gc(8, 0xFF); gc(4, 0x00);
+  seq(2, 0x0F);
+  gc(6, 0x0D);                          /* graphics, map B8000-BFFFF */
+}
+
+static void real10(union REGS *r) { passthru = 1; int86(0x10, r, r); passthru = 0; }
+
+/* Saved VGA state of our screen. Some programs (MDIR, MSET...) poke the
+ * VGA ports directly as if the card were in text mode; we put it back. */
+static unsigned char sMisc, sSeq[5], sCrtc[25], sAttr[5];
+
+static unsigned char attr_rd(unsigned char i)
+{
+  unsigned char v;
+  inp(0x3DA); outp(0x3C0, i | 0x20); v = (unsigned char)inp(0x3C1); inp(0x3DA);
+  return v;
+}
+static void attr_wr(unsigned char i, unsigned char v)
+{
+  inp(0x3DA); outp(0x3C0, i | 0x20); outp(0x3C0, v); inp(0x3DA);
+}
+
+static void vga_save(void)
+{
+  int i;
+  sMisc = (unsigned char)inp(0x3CC);
+  for (i = 0; i < 5; i++) { outp(0x3C4, i); sSeq[i] = (unsigned char)inp(0x3C5); }
+  for (i = 0; i < 25; i++) { outp(0x3D4, i); sCrtc[i] = (unsigned char)inp(0x3D5); }
+  for (i = 0; i < 5; i++) sAttr[i] = attr_rd((unsigned char)(0x10 + i));
+}
+
+static int vga_changed(void)
+{
+  static const unsigned char ck[] = { 0x01, 0x07, 0x09, 0x0C, 0x0D, 0x12, 0x13, 0x14, 0x17 };
+  int i;
+  outp(0x3CE, 6); if (!(inp(0x3CF) & 1)) return 1;
+  if ((unsigned char)inp(0x3CC) != sMisc) return 1;
+  outp(0x3C4, 1); if ((unsigned char)inp(0x3C5) != sSeq[1]) return 1;
+  outp(0x3C4, 4); if ((unsigned char)inp(0x3C5) != sSeq[4]) return 1;
+  for (i = 0; i < (int)sizeof ck; i++) {
+    outp(0x3D4, ck[i]); if ((unsigned char)inp(0x3D5) != sCrtc[ck[i]]) return 1;
+  }
+  if (attr_rd(0x10) != sAttr[0]) return 1;
+  return 0;
+}
+
+static void vga_restore(void)
+{
+  int i;
+  outp(0x3C4, 0); outp(0x3C5, 1);                 /* sync reset */
+  outp(0x3C2, sMisc);
+  for (i = 1; i < 5; i++) { outp(0x3C4, i); outp(0x3C5, sSeq[i]); }
+  outp(0x3C4, 0); outp(0x3C5, 3);
+  outp(0x3D4, 0x11); outp(0x3D5, sCrtc[0x11] & 0x7F);  /* unlock */
+  for (i = 0; i < 25; i++) { outp(0x3D4, i); outp(0x3D5, sCrtc[i]); }
+  for (i = 0; i < 5; i++) attr_wr((unsigned char)(0x10 + i), sAttr[i]);
+  text_state();
+  forceAll = 1;
+}
+
+static void set_mode(int clear)
+{
+  union REGS r;
+  unsigned i;
+  busy = 1;
+  r.x.ax = 0x0012 | (clear ? 0 : 0x80);
+  real10(&r);
+  crtc(0x12, 0x8F);                     /* show 400 of 480 lines */
+  crtc(0x0C, (unsigned char)(SHOWBASE >> 8));
+  crtc(0x0D, 0);
+  vga_save();
+  /* clear shown area */
+  gc(6, 0x05);
+  seq(2, 0x0F);
+  for (i = 0; i < 32000u; i += 2) *(unsigned __far *)MK_FP(0xA000, SHOWBASE + i) = 0;
+  text_state();
+  for (i = 0; i < 0x4000u; i++) VTXT[i] = 0x0720;
+  BDA[0x49] = 3;
+  *(unsigned __far *)(BDA + 0x4A) = COLS;
+  *(unsigned __far *)(BDA + 0x4C) = 4096;
+  *(unsigned __far *)(BDA + 0x4E) = 0;
+  for (i = 0; i < 16; i++) BDA[0x50 + i] = 0;
+  *(unsigned __far *)(BDA + 0x60) = 0x0E0F;
+  BDA[0x62] = 0;
+  *(unsigned __far *)(BDA + 0x63) = 0x3D4;
+  BDA[0x84] = ROWS - 1;
+  *(unsigned __far *)(BDA + 0x85) = 16;
+  memset(shadow, 0xFF, sizeof shadow);
+  active = 1; forceAll = 1;
+  busy = 0;
+}
+
+/* ------------------------------------------------------------ drawing */
+static unsigned char glyph8(unsigned char c, int l) { return romfont[c * 16 + l]; }
+
+static unsigned char __far *hanglyph(unsigned char hi, unsigned char lo)
+{
+  int row;
+  if (lo < 0xA1 || lo > 0xFE) return 0;
+  if (hi >= 0xA1 && hi <= 0xAC) row = hi - 0xA1;
+  else if (hi >= 0xB0 && hi <= 0xC8) row = hi - 0xB0 + 12;
+  else return 0;
+  return (unsigned char __far *)MK_FP(fontSeg + (unsigned)(row * 94 + (lo - 0xA1)) * 2, 0);
+}
+
+static void draw_row(int row, int curCol)
+{
+  int p, col, l;
+  const unsigned char *cells = cur + row * COLS * 2;
+  unsigned base = SHOWBASE + (unsigned)row * 16 * COLS;
+  for (p = 0; p < 4; p++) {
+    unsigned char bit = (unsigned char)(1 << p);
+    seq(2, bit);
+    for (col = 0; col < COLS; ) {
+      unsigned char ch = cells[col * 2], at = cells[col * 2 + 1];
+      unsigned char fg = at & 15, bg = (at >> 4) & (blinkOff ? 15 : 7);
+      unsigned char __far *hg = 0;
+      int w = 1;
+      if (ch >= 0xA1 && col + 1 < COLS) {
+        hg = hanglyph(ch, cells[col * 2 + 2]);
+        if (hg) w = 2;
+      }
+      for (l = 0; l < 16; l++) {
+        unsigned char __far *d = (unsigned char __far *)MK_FP(0xA000, base + l * COLS + col);
+        unsigned char g0, g1 = 0;
+        if (w == 2) { g0 = hg[l * 2]; g1 = hg[l * 2 + 1]; }
+        else g0 = glyph8(ch, l);
+        if (col == curCol && l >= curTop && l <= curBot) g0 = 0xFF;
+        d[0] = (unsigned char)(((fg & bit) ? g0 : 0) | ((bg & bit) ? (unsigned char)~g0 : 0));
+        if (w == 2) {
+          unsigned char fg2 = fg, bg2 = bg;
+          if (col + 1 == curCol && l >= curTop && l <= curBot) g1 = 0xFF;
+          d[1] = (unsigned char)(((fg2 & bit) ? g1 : 0) | ((bg2 & bit) ? (unsigned char)~g1 : 0));
+        }
+      }
+      col += w;
+    }
+  }
+}
+
+static void render(void)
+{
+  int row, curRow, curCol, any = 0;
+  unsigned shape = *(unsigned __far *)(BDA + 0x60);
+  unsigned char dirty[ROWS];
+  _fmemcpy(cur, MK_FP(0xB800, 0), sizeof cur);
+  curRow = BDA[0x51]; curCol = BDA[0x50];
+  curTop = (unsigned char)((shape >> 8) & 0x1F); curBot = (unsigned char)(shape & 0x1F);
+  if (curBot > 15) curBot = 15;
+  if ((shape & 0x2000) || curTop > curBot || !curShown || curRow >= ROWS) { curRow = -1; curCol = -1; }
+  for (row = 0; row < ROWS; row++) {
+    dirty[row] = forceAll || memcmp(cur + row * 160, shadow + row * 160, 160) != 0
+                 || row == curRow || row == lastCurRow;
+    any |= dirty[row];
+  }
+  if (!any) return;
+  gc(6, 0x05);                          /* map A0000-AFFFF to draw */
+  for (row = 0; row < ROWS; row++)
+    if (dirty[row]) {
+      draw_row(row, row == curRow ? curCol : -1);
+      memcpy(shadow + row * 160, cur + row * 160, 160);
+    }
+  text_state();
+  lastCurRow = (unsigned char)curRow;
+  forceAll = 0;
+}
+
+/* ------------------------------------------------------------ text bios */
+static void scroll(int up, int n, unsigned char attr, int r0, int c0, int r1, int c1)
+{
+  int r, c, h;
+  if (r1 >= ROWS) r1 = ROWS - 1;
+  if (c1 >= COLS) c1 = COLS - 1;
+  if (r0 > r1 || c0 > c1) return;
+  h = r1 - r0 + 1;
+  if (n == 0 || n > h) n = h;
+  if (up) {
+    for (r = r0; r <= r1 - n; r++)
+      for (c = c0; c <= c1; c++) VTXT[r * COLS + c] = VTXT[(r + n) * COLS + c];
+    for (r = r1 - n + 1; r <= r1; r++)
+      for (c = c0; c <= c1; c++) VTXT[r * COLS + c] = ((unsigned)attr << 8) | ' ';
+  } else {
+    for (r = r1; r >= r0 + n; r--)
+      for (c = c0; c <= c1; c++) VTXT[r * COLS + c] = VTXT[(r - n) * COLS + c];
+    for (r = r0; r < r0 + n; r++)
+      for (c = c0; c <= c1; c++) VTXT[r * COLS + c] = ((unsigned)attr << 8) | ' ';
+  }
+}
+
+static void putch_tty(unsigned char ch)
+{
+  int col = BDA[0x50], row = BDA[0x51];
+  if (ch == 7) return;
+  if (ch == 8) { if (col) col--; }
+  else if (ch == 13) col = 0;
+  else if (ch == 10) row++;
+  else {
+    VTXT[row * COLS + col] = (VTXT[row * COLS + col] & 0xFF00) | ch;
+    if (++col >= COLS) { col = 0; row++; }
+  }
+  if (row >= ROWS) {
+    unsigned char attr = (unsigned char)(VTXT[(ROWS - 1) * COLS + (col ? col - 1 : 0)] >> 8);
+    scroll(1, 1, attr ? attr : 7, 0, 0, ROWS - 1, COLS - 1);
+    row = ROWS - 1;
+  }
+  BDA[0x50] = (unsigned char)col; BDA[0x51] = (unsigned char)row;
+}
+
+static void __interrupt __far int10(union INTPACK r)
+{
+  unsigned i, n;
+  int row, col;
+  if (passthru) _chain_intr(old10);
+  if (!active) {
+    if (r.h.ah == 0 && ((r.h.al & 0x7F) == 3 || (r.h.al & 0x7F) == 2)) { set_mode(!(r.h.al & 0x80)); return; }
+    _chain_intr(old10);
+  }
+  switch (r.h.ah) {
+  case 0x00:
+    if ((r.h.al & 0x7F) == 3 || (r.h.al & 0x7F) == 2 || (r.h.al & 0x7F) == 7) { set_mode(!(r.h.al & 0x80)); return; }
+    active = 0;
+    _chain_intr(old10);
+  case 0x01: *(unsigned __far *)(BDA + 0x60) = r.w.cx; return;
+  case 0x02: if (r.h.bh == 0) { BDA[0x50] = r.h.dl; BDA[0x51] = r.h.dh; } return;
+  case 0x03: r.h.dl = BDA[0x50]; r.h.dh = BDA[0x51]; r.w.cx = *(unsigned __far *)(BDA + 0x60); return;
+  case 0x05: return;
+  case 0x06: case 0x07:
+    scroll(r.h.ah == 6, r.h.al, r.h.bh, r.h.ch, r.h.cl, r.h.dh, r.h.dl); return;
+  case 0x08:
+    i = VTXT[BDA[0x51] * COLS + BDA[0x50]];
+    r.h.al = (unsigned char)i; r.h.ah = (unsigned char)(i >> 8); return;
+  case 0x09: case 0x0A:
+    row = BDA[0x51]; col = BDA[0x50];
+    for (n = r.w.cx, i = row * COLS + col; n && i < COLS * ROWS; n--, i++)
+      VTXT[i] = r.h.ah == 9 ? (((unsigned)r.h.bl << 8) | r.h.al) : ((VTXT[i] & 0xFF00) | r.h.al);
+    return;
+  case 0x0E: putch_tty(r.h.al); return;
+  case 0x0F: r.h.al = 3; r.h.ah = COLS; r.h.bh = 0; return;
+  case 0x10:
+    if (r.h.al == 0x03) { blinkOff = r.h.bl == 0; forceAll = 1; return; }
+    _chain_intr(old10);
+  case 0x11:
+    if (r.h.al == 0x30) _chain_intr(old10);
+    if (r.h.al == 0x00 || r.h.al == 0x10) {   /* user font: take the shapes */
+      unsigned char __far *src = (unsigned char __far *)MK_FP(r.w.es, r.w.bp);
+      unsigned h = r.h.bh, c, l;
+      if (h == 0 || h > 32) return;
+      for (n = r.w.cx, c = r.w.dx; n && c < 256; n--, c++, src += h)
+        for (l = 0; l < 16; l++)
+          romfont[c * 16 + l] = l < h ? src[l] : 0;
+      forceAll = 1;
+    }
+    return;
+  case 0x12:
+    if (r.h.bl == 0x10) _chain_intr(old10);
+    return;
+  case 0x13: {
+    unsigned char __far *s = (unsigned char __far *)MK_FP(r.w.es, r.w.bp);
+    unsigned char sc = BDA[0x50], sr = BDA[0x51];
+    BDA[0x50] = r.h.dl; BDA[0x51] = r.h.dh;
+    for (n = r.w.cx; n; n--) {
+      unsigned char ch = *s++, at = r.h.bl;
+      if (r.h.al & 2) at = *s++;
+      if (ch == 7 || ch == 8 || ch == 10 || ch == 13) putch_tty(ch);
+      else {
+        VTXT[BDA[0x51] * COLS + BDA[0x50]] = ((unsigned)at << 8) | ch;
+        if (++BDA[0x50] >= COLS) { BDA[0x50] = 0; putch_tty(10); }
+      }
+    }
+    if (!(r.h.al & 1)) { BDA[0x50] = sc; BDA[0x51] = sr; }
+    return;
+  }
+  case 0x1A: _chain_intr(old10);
+  default:
+    return;
+  }
+}
+
+static void __interrupt __far int1c(void)
+{
+  if (active && !busy) {
+    unsigned char g6;
+    outp(0x3CE, 6); g6 = (unsigned char)inp(0x3CF);
+    (void)g6;
+    if (BDA[0x49] != 3) {
+      /* someone switched the card behind our back: take it again */
+      set_mode(1);
+      _chain_intr(old1c);
+    }
+    busy = 1;
+    if (vga_changed()) vga_restore();
+    if (++tick >= 4) { tick = 0; curShown ^= 1; }
+    render();
+    busy = 0;
+  }
+  _chain_intr(old1c);
+}
+
+static void __interrupt __far int2f(union INTPACK r)
+{
+  if (r.h.ah == 0xC7 && r.h.al == 0) { r.h.al = 0xFF; r.w.bx = 0x4842; return; }
+  _chain_intr(old2f);
+}
+
+/* ------------------------------------------------------------ install */
+unsigned long rom_font_ptr(void);
+#pragma aux rom_font_ptr = \
+  "push bp" "mov ax,1130h" "mov bh,6" "int 10h" "mov dx,es" "mov ax,bp" "pop bp" \
+  value [dx ax] modify [bx cx es];
+
+static void say(const char *m)
+{
+  union REGS r;
+  for (; *m; m++) { r.h.ah = 2; r.h.dl = *m; int86(0x21, &r, &r); }
+}
+
+static int load_font(const char *exe)
+{
+  char path[128];
+  char *p;
+  int fd;
+  unsigned seg, got, i;
+  unsigned long need = (unsigned long)FONT_ROWS * 94 * 32;
+  strcpy(path, exe);
+  p = strrchr(path, '\\');
+  if (p) p[1] = 0; else path[0] = 0;
+  strcat(path, "HANFONT.BIN");
+  if (_dos_open(path, O_RDONLY, &fd)) {
+    if (_dos_open("HANFONT.BIN", O_RDONLY, &fd)) return 0;
+  }
+  if (_dos_allocmem((unsigned)((need + 15) >> 4), &seg)) { _dos_close(fd); return 0; }
+  fontSeg = seg;
+  for (i = 0; i < (unsigned)((need + 1023) >> 10); i++) {
+    _dos_read(fd, MK_FP(seg + i * 64, 0), 1024, &got);
+    if (got < 1024) break;
+  }
+  _dos_close(fd);
+  return 1;
+}
+
+int main(int argc, char **argv)
+{
+  union REGS r;
+  unsigned char __far *f;
+  unsigned i, keep, maxp;
+  int stackmark;
+  char exe[128];
+
+  (void)argc;
+  strncpy(exe, argv[0], sizeof exe - 1); exe[sizeof exe - 1] = 0;
+  keep = (unsigned)(FP_SEG((void __far *)romfont) - _psp) + (((unsigned)&stackmark + 512u) >> 4) + 1;
+
+  r.x.ax = 0xC700;
+  int86(0x2F, &r, &r);
+  if (r.h.al == 0xFF && r.x.bx == 0x4842) {
+    say("HANBIOS is already loaded.\r\n");
+    return 1;
+  }
+  _dos_setblock(keep, _psp, &maxp);
+  if (!load_font(exe)) {
+    say("HANBIOS: HANFONT.BIN not found or no memory.\r\n");
+    return 1;
+  }
+  f = (unsigned char __far *)rom_font_ptr();
+  for (i = 0; i < 4096; i++) romfont[i] = f[i];
+  /* Korean DOS line characters live in the low control codes */
+  {
+    static const unsigned char lc[][2] = {   /* code, U D L R bits */
+      {0x01, 0x6}, {0x02, 0xA}, {0x03, 0x5}, {0x04, 0x9}, {0x05, 0x3},
+      {0x06, 0xC}, {0x10, 0xF}, {0x15, 0xB}, {0x16, 0xE}, {0x17, 0xD},
+      {0x19, 0x7}
+    };
+    unsigned k, l;
+    for (k = 0; k < sizeof lc / 2; k++) {
+      unsigned char *g = romfont + lc[k][0] * 16, m = lc[k][1];
+      for (l = 0; l < 16; l++) {
+        unsigned char v = 0;
+        if ((m & 1) && l <= 7) v |= 0x10;
+        if ((m & 2) && l >= 7) v |= 0x10;
+        if (l == 7) { if (m & 8) v |= 0xF0; if (m & 4) v |= 0x1F; }
+        g[l] = v;
+      }
+    }
+  }
+
+  say("HANBIOS 1.0 - Hangul screen for DOS (c) 2026 codejipsa\r\n");
+
+  old10 = _dos_getvect(0x10);
+  old1c = _dos_getvect(0x1C);
+  old2f = _dos_getvect(0x2F);
+  set_mode(1);
+  _dos_setvect(0x10, (ISR)int10);
+  _dos_setvect(0x2F, (ISR)int2f);
+  _dos_setvect(0x1C, int1c);
+
+  {
+    static const char msg[] = "\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA \xC4\xD1\xC1\xFC! (HANBIOS)\r\n";
+    for (i = 0; msg[i]; i++) { r.h.ah = 0x0E; r.h.al = msg[i]; r.h.bh = 0; int86(0x10, &r, &r); }
+  }
+
+  _dos_keep(0, keep);
+  return 0;
+}

@@ -1,0 +1,145 @@
+# HANBIOS - Hangul screen for DOS
+
+[English](#english) | [한국어](#한국어)
+
+---
+
+## English
+
+HANBIOS is a small resident (TSR) program that lets plain DOS show Korean
+(Hangul) text. Load it once, and programs that print KS X 1001 (EUC-KR,
+"wansung") text show real Hangul instead of broken symbols.
+
+It was made to bring back the Korean screens of old DOS programs. It was
+tested with the classic file manager **MDIR III 3.10**: its menus, status
+lines, shareware notice and F12 menu all show in Korean.
+
+### How it works
+
+- Programs keep writing to the text screen at `B800` as usual.
+- The VGA card is really in 640x480 graphics mode (mode 12h). The `B800`
+  window still works as text memory, and the picture is shown from another
+  part of video memory, 400 lines tall (25 rows of 16 pixels).
+- A timer hook redraws rows that changed: two-byte Hangul with a 16x16 font,
+  everything else with the VGA ROM 8x16 font.
+- INT 10h text functions (cursor, scroll, write character, TTY, string) are
+  done by HANBIOS itself.
+- Some old programs set VGA registers directly as if the card were in text
+  mode. HANBIOS checks the registers on every timer tick and puts them back.
+- Korean DOS programs draw box lines with the low control codes
+  (`01`-`06`, `10`, `15`-`17`, `19`). HANBIOS draws those as lines.
+- Fonts loaded with INT 10h AX=1100h/1110h are taken into its own font.
+
+### Use
+
+Copy `bin/HANBIOS.EXE` and `bin/HANFONT.BIN` to the same folder, then:
+
+```
+HANBIOS
+```
+
+You will see `한글 바이오스 켜짐! (HANBIOS)`. Run it once per boot (it can go in
+`AUTOEXEC.BAT` / `FDAUTO.BAT`). To unload it, reboot.
+
+For MDIR III, set **한글코드 (Hangul code)** to **완성형 (wansung)** in MSET.
+
+### Limits
+
+- VGA only, 80x25 text only.
+- Shows KS X 1001 wansung (2,350 Hangul syllables and symbol rows A1-AC).
+  Johab is not supported.
+- Screen output only. Typing Hangul (an input method) is not included.
+- Uses about 135 KB of conventional memory (mostly the font).
+- Tested on FreeDOS 1.4 in VMware Workstation. Real hardware is not tested yet.
+
+### Build
+
+1. Install [Open Watcom 2.0](https://github.com/open-watcom/open-watcom-v2).
+2. `set WATCOM=C:\WATCOM` (your install folder)
+3. Run `src\BUILD.BAT`. The result is `src\HANBIOS.EXE`.
+
+### The font
+
+`dosfont/HANFONT.BIN` is made from [GNU Unifont](https://unifoundry.com/unifont/)
+by `dosfont/mkfont.py`:
+
+```
+python mkfont.py unifont-18.0.02.hex.gz .
+```
+
+Layout: KS X 1001 rows A1-AC (symbols) then B0-C8 (2,350 Hangul syllables),
+94 characters per row, 32 bytes (16x16) per character, 111,296 bytes total.
+`bin/HANFONT.BIN` is the same file.
+
+### License
+
+- **Code by codejipsa** (`src/*`, `dosfont/mkfont.py`): Apache License 2.0
+  (see `LICENSE`).
+- **Font data** (`HANFONT.BIN`) from GNU Unifont: GNU GPL v2 or later with
+  the GNU font embedding exception, or SIL Open Font License 1.1.
+
+MDIR is not included. It is shareware by its own authors.
+
+---
+
+## 한국어
+
+HANBIOS는 도스에서 한글이 보이게 해 주는 작은 상주 프로그램입니다.
+한 번 띄워 두면, 완성형(KS X 1001) 한글을 출력하는 도스 프로그램이
+깨진 기호 대신 진짜 한글로 나옵니다.
+
+옛날 도스 프로그램의 한글 화면을 다시 보려고 만들었습니다.
+그 시절 국민 탐색기 **MDIR III 3.10**으로 시험했고, 메뉴, 상태줄,
+셰어웨어 안내창, F12 메뉴까지 모두 한글로 나옵니다.
+
+### 어떻게 돌아가나요
+
+- 프로그램은 평소처럼 글자 화면(`B800`)에 글자를 씁니다.
+- 실제 VGA 카드는 640x480 그림 모드(12h)로 바꿔 두고, 글자 화면 메모리를
+  읽어서 한 줄씩 다시 그립니다. 한글은 16x16 글꼴, 나머지는 VGA 롬의
+  8x16 글꼴로 그립니다.
+- 커서, 스크롤, 글자 쓰기 같은 INT 10h 글자 기능은 HANBIOS가 직접 처리합니다.
+- 옛 프로그램 중에는 VGA 레지스터를 직접 건드리는 것이 있습니다.
+  HANBIOS는 타이머마다 확인해서 원래대로 되돌립니다.
+- 한글 도스 프로그램은 낮은 제어 코드(`01`~`06`, `10`, `15`~`17`, `19`)로
+  선을 그립니다. HANBIOS는 이 글자들을 선 모양으로 그립니다.
+
+### 쓰는 법
+
+`bin/HANBIOS.EXE`와 `bin/HANFONT.BIN`을 같은 폴더에 두고 실행합니다.
+
+```
+HANBIOS
+```
+
+`한글 바이오스 켜짐! (HANBIOS)`가 나오면 성공입니다. 부팅할 때마다
+한 번 실행하면 됩니다(`AUTOEXEC.BAT`, `FDAUTO.BAT`에 넣어도 됩니다).
+끄려면 재부팅하세요.
+
+MDIR III는 MSET에서 **한글코드**를 **완성형**으로 맞춰 주세요.
+
+### 한계
+
+- VGA, 80x25 글자 화면만 됩니다.
+- 완성형(한글 2,350자와 기호 A1~AC 줄)만 됩니다. 조합형은 안 됩니다.
+- 화면에 보여 주기만 합니다. 한글 입력은 아직 없습니다.
+- 기본 메모리를 약 135KB 씁니다(대부분 글꼴).
+- VMware Workstation의 FreeDOS 1.4에서 시험했습니다. 실제 옛날 PC에서는
+  아직 시험하지 않았습니다.
+
+### 빌드
+
+1. [Open Watcom 2.0](https://github.com/open-watcom/open-watcom-v2)을 설치합니다.
+2. `set WATCOM=C:\WATCOM` (설치한 폴더)
+3. `src\BUILD.BAT`를 실행하면 `src\HANBIOS.EXE`가 만들어집니다.
+
+### 라이선스
+
+- **코드집사가 만든 코드**(`src/*`, `dosfont/mkfont.py`): 아파치 라이선스 2.0
+  (`LICENSE` 참고)
+- **글꼴 데이터**(`HANFONT.BIN`): GNU Unifont에서 만들었습니다. GNU GPL v2
+  이상(글꼴 포함 예외 조항) 또는 SIL Open Font License 1.1.
+
+MDIR은 들어 있지 않습니다. MDIR은 원래 만든 분들의 셰어웨어입니다.
+
+실제로 도스에서 돌려 본 모습은 유튜브 [코드집사](https://www.youtube.com/@codejipsa) 쇼츠에 있어요.
