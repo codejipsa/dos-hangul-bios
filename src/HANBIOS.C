@@ -28,7 +28,8 @@
 
 typedef void (__interrupt __far *ISR)();
 
-static ISR old10, old1c, old2f;
+static ISR old10, old1c, old2f, old16;
+static unsigned char hanMode, compOn, comp[2];
 static unsigned fontSeg;
 static unsigned char romfont[4096];
 static unsigned char shadow[COLS * ROWS * 2];
@@ -108,7 +109,7 @@ static void vga_restore(void)
 
 static void set_mode(int clear)
 {
-  union REGS r;
+  static union REGS r;                  /* not on the stack: SS is the caller's */
   unsigned i;
   busy = 1;
   r.x.ax = 0x0012 | (clear ? 0 : 0x80);
@@ -192,6 +193,17 @@ static void render(void)
   unsigned shape = *(unsigned __far *)(BDA + 0x60);
   unsigned char dirty[ROWS];
   _fmemcpy(cur, MK_FP(0xB800, 0), sizeof cur);
+  if (compOn && BDA[0x51] < ROWS && BDA[0x50] < COLS - 1) {
+    unsigned char *c = cur + (BDA[0x51] * COLS + BDA[0x50]) * 2;
+    unsigned char at = c[1];
+    at = (unsigned char)(((at & 0x0F) << 4) | ((at >> 4) & 0x0F));
+    if (at == 0x00 || (at >> 4) == (at & 15)) at = 0x70;
+    c[0] = comp[0]; c[1] = at; c[2] = comp[1]; c[3] = at;
+  }
+  if (hanMode) {                        /* little [han] mark, bottom right */
+    unsigned char *c = cur + ((ROWS - 1) * COLS + COLS - 2) * 2;
+    c[0] = 0xC7; c[1] = 0x1E; c[2] = 0xD1; c[3] = 0x1E;
+  }
   curRow = BDA[0x51]; curCol = BDA[0x50];
   curTop = (unsigned char)((shape >> 8) & 0x1F); curBot = (unsigned char)(shape & 0x1F);
   if (curBot > 15) curBot = 15;
@@ -350,6 +362,177 @@ static void __interrupt __far int2f(union INTPACK r)
   _chain_intr(old2f);
 }
 
+
+/* ------------------------------------------------------------ hangul input */
+/* Dubeolsik (2-set) Korean keyboard. Shift+Space switches Hangul/English.
+ * Finished syllables are handed to programs as two KS X 1001 bytes through
+ * INT 16h, as two separate keys. */
+#include "HANKS.H"
+
+/* key -> jamo: 1..19 = choseong index + 1, 101..121 = jungseong index + 101 */
+static const unsigned char keyLow[26] = {
+  /* a */ 7, /* b */ 118, /* c */ 15, /* d */ 12, /* e */ 4, /* f */ 6, /* g */ 19,
+  /* h */ 109, /* i */ 103, /* j */ 105, /* k */ 101, /* l */ 121, /* m */ 119,
+  /* n */ 114, /* o */ 102, /* p */ 106, /* q */ 8, /* r */ 1, /* s */ 3, /* t */ 10,
+  /* u */ 107, /* v */ 18, /* w */ 13, /* x */ 17, /* y */ 113, /* z */ 16
+};
+/* choseong index -> jongseong index (0 = cannot be a final) */
+static const unsigned char cho2jong[19] = { 1, 2, 4, 7, 0, 8, 16, 17, 0, 19, 20, 21, 22, 0, 23, 24, 25, 26, 27 };
+/* jongseong index -> choseong index of its last part, and what stays */
+static const signed char jongLast[28] = { -1, 0, 1, 9, 2, 12, 18, 3, 5, 0, 6, 7, 9, 16, 17, 18, 6, 7, 9, 9, 10, 11, 12, 14, 15, 16, 17, 18 };
+static const unsigned char jongKeep[28] = { 0, 0, 0, 1, 0, 4, 4, 0, 0, 8, 8, 8, 8, 8, 8, 8, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static const unsigned short choCompat[19] = {
+  0x3131, 0x3132, 0x3134, 0x3137, 0x3138, 0x3139, 0x3141, 0x3142, 0x3143, 0x3145,
+  0x3146, 0x3147, 0x3148, 0x3149, 0x314A, 0x314B, 0x314C, 0x314D, 0x314E };
+
+static signed char hCho = -1, hJung = -1;
+static unsigned char hJong;
+static struct { signed char c, v; unsigned char j; } hist[8];
+static unsigned char nHist;
+static unsigned keyQ[32];
+static unsigned char qHead, qTail;
+
+static void qput(unsigned k) { unsigned char n = (unsigned char)((qTail + 1) & 31); if (n != qHead) { keyQ[qTail] = k; qTail = n; } }
+
+static int jungJoin(int a, int b)
+{
+  if (a == 8) { if (b == 0) return 9; if (b == 1) return 10; if (b == 20) return 11; }
+  if (a == 13) { if (b == 4) return 14; if (b == 5) return 15; if (b == 20) return 16; }
+  if (a == 18 && b == 20) return 19;
+  return -1;
+}
+
+static int jongJoin(int j, int c)
+{
+  if (j == 1 && c == 9) return 3;
+  if (j == 4) { if (c == 12) return 5; if (c == 18) return 6; }
+  if (j == 8) {
+    if (c == 0) return 9; if (c == 6) return 10; if (c == 7) return 11; if (c == 9) return 12;
+    if (c == 16) return 13; if (c == 17) return 14; if (c == 18) return 15;
+  }
+  if (j == 17 && c == 9) return 18;
+  return -1;
+}
+
+/* the KS X 1001 bytes of what is being typed now; 0 if none */
+static int han_bytes(unsigned char *o)
+{
+  unsigned u;
+  if (hCho < 0 && hJung < 0) return 0;
+  if (hCho >= 0 && hJung >= 0) {
+    unsigned lo = 0, hi = 2350;
+    u = 0xAC00 + ((unsigned)hCho * 21 + (unsigned)hJung) * 28 + hJong;
+    while (lo < hi) {
+      unsigned m = (lo + hi) >> 1;
+      if (ksHan[m] < u) lo = m + 1; else hi = m;
+    }
+    if (lo < 2350 && ksHan[lo] == u) {
+      o[0] = (unsigned char)(0xB0 + lo / 94); o[1] = (unsigned char)(0xA1 + lo % 94);
+      return 1;
+    }
+    o[0] = 0xA1; o[1] = 0xDA;           /* not in the 2,350: show a mark */
+    return 1;
+  }
+  u = hCho >= 0 ? choCompat[hCho] : 0x314F + hJung;
+  o[0] = 0xA4; o[1] = (unsigned char)(0xA1 + (u - 0x3131));
+  return 1;
+}
+
+static void han_show(void) { compOn = (unsigned char)han_bytes(comp); }
+
+static void han_commit(void)
+{
+  static unsigned char b[2];            /* not on the stack: SS is the caller's */
+  if (han_bytes(b)) { qput(b[0]); qput(b[1]); }
+  hCho = -1; hJung = -1; hJong = 0; nHist = 0;
+  han_show();
+}
+
+static void han_push(void)
+{
+  if (nHist < 8) { hist[nHist].c = hCho; hist[nHist].v = hJung; hist[nHist].j = hJong; nHist++; }
+}
+
+static void han_key(int jamo)
+{
+  if (jamo < 100) {                     /* consonant */
+    int c = jamo - 1, t;
+    if (hJung >= 0 && hCho >= 0) {
+      if (hJong == 0 && cho2jong[c]) { han_push(); hJong = cho2jong[c]; han_show(); return; }
+      if (hJong && (t = jongJoin(hJong, c)) >= 0) { han_push(); hJong = (unsigned char)t; han_show(); return; }
+    }
+    han_commit(); han_push(); hCho = (signed char)c;
+  } else {                              /* vowel */
+    int v = jamo - 101, t;
+    if (hJong) {                        /* last consonant moves to the next syllable */
+      int nc = jongLast[hJong];
+      hJong = jongKeep[hJong];
+      han_commit(); hCho = (signed char)nc; han_push(); hJung = (signed char)v;
+    } else if (hJung >= 0) {
+      if ((t = jungJoin(hJung, v)) >= 0) { han_push(); hJung = (signed char)t; }
+      else { han_commit(); han_push(); hJung = (signed char)v; }
+    } else { han_push(); hJung = (signed char)v; }
+  }
+  han_show();
+}
+
+static void han_handle(unsigned k)
+{
+  unsigned char a = (unsigned char)k;
+  if (a == ' ' && (BDA[0x17] & 3)) { han_commit(); hanMode ^= 1; return; }
+  if (hanMode && ((a >= 'a' && a <= 'z') || (a >= 'A' && a <= 'Z'))) {
+    int j = keyLow[(a | 0x20) - 'a'];
+    if (a >= 'A' && a <= 'Z') {          /* shifted keys */
+      if (a == 'Q') j = 9; else if (a == 'W') j = 14; else if (a == 'E') j = 5;
+      else if (a == 'R') j = 2; else if (a == 'T') j = 11;
+      else if (a == 'O') j = 104; else if (a == 'P') j = 108;
+    }
+    han_key(j);
+    return;
+  }
+  if (a == 8 && (hCho >= 0 || hJung >= 0)) {   /* backspace takes back one jamo */
+    if (nHist) { nHist--; hCho = hist[nHist].c; hJung = hist[nHist].v; hJong = hist[nHist].j; }
+    else { hCho = -1; hJung = -1; hJong = 0; }
+    han_show();
+    return;
+  }
+  han_commit();
+  qput(k);
+}
+
+static unsigned kIn, kOut, kFl;
+static void old16_call(void)
+{
+  _asm {
+    mov ax, kIn
+    pushf
+    call dword ptr old16
+    mov kOut, ax
+    pushf
+    pop ax
+    mov kFl, ax
+  }
+}
+
+static void __interrupt __far int16(union INTPACK r)
+{
+  unsigned char f = r.h.ah;
+  if (f == 0x00 || f == 0x10) {
+    while (qHead == qTail) { kIn = (unsigned)f << 8; old16_call(); han_handle(kOut); }
+    r.w.ax = keyQ[qHead]; qHead = (unsigned char)((qHead + 1) & 31);
+    return;
+  }
+  if (f == 0x01 || f == 0x11) {
+    for (;;) {
+      if (qHead != qTail) { r.w.ax = keyQ[qHead]; r.w.flags &= ~0x40; return; }
+      kIn = (unsigned)f << 8; old16_call();
+      if (kFl & 0x40) { r.w.flags |= 0x40; return; }
+      kIn = (unsigned)(f - 1) << 8; old16_call(); han_handle(kOut);
+    }
+  }
+  _chain_intr(old16);
+}
+
 /* ------------------------------------------------------------ install */
 unsigned long rom_font_ptr(void);
 #pragma aux rom_font_ptr = \
@@ -436,10 +619,12 @@ int main(int argc, char **argv)
   old10 = _dos_getvect(0x10);
   old1c = _dos_getvect(0x1C);
   old2f = _dos_getvect(0x2F);
+  old16 = _dos_getvect(0x16);
   set_mode(1);
   _dos_setvect(0x10, (ISR)int10);
   _dos_setvect(0x2F, (ISR)int2f);
   _dos_setvect(0x1C, int1c);
+  _dos_setvect(0x16, (ISR)int16);
 
   {
     static const char msg[] = "\xC7\xD1\xB1\xDB \xB9\xD9\xC0\xCC\xBF\xC0\xBD\xBA \xC4\xD1\xC1\xFC! (HANBIOS)\r\n";

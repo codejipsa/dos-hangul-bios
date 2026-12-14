@@ -10,9 +10,13 @@ HANBIOS is a small resident (TSR) program that lets plain DOS show Korean
 (Hangul) text. Load it once, and programs that print KS X 1001 (EUC-KR,
 "wansung") text show real Hangul instead of broken symbols.
 
+It also has a Korean keyboard: press **Shift+Space** to switch between
+Hangul and English, and type with the standard 2-set (dubeolsik) layout.
+
 It was made to bring back the Korean screens of old DOS programs. It was
-tested with the classic file manager **MDIR III 3.10**: its menus, status
-lines, shareware notice and F12 menu all show in Korean.
+tested with the classic file manager **MDIR III 3.10** (menus, status lines,
+shareware notice and F12 menu all show in Korean) and with the mTCP Telnet
+client, chatting in Korean on a BBS.
 
 ### How it works
 
@@ -29,6 +33,11 @@ lines, shareware notice and F12 menu all show in Korean.
 - Korean DOS programs draw box lines with the low control codes
   (`01`-`06`, `10`, `15`-`17`, `19`). HANBIOS draws those as lines.
 - Fonts loaded with INT 10h AX=1100h/1110h are taken into its own font.
+- Korean input hooks INT 16h. Letters are put together into syllables
+  (dubeolsik), and each finished syllable goes to the program as two
+  KS X 1001 bytes. The syllable being typed is shown with reversed colors at
+  the cursor, and a small `한` mark at the bottom right means Hangul mode.
+  Backspace takes back one letter of the syllable being typed.
 
 ### Use
 
@@ -38,7 +47,8 @@ Copy `bin/HANBIOS.EXE` and `bin/HANFONT.BIN` to the same folder, then:
 HANBIOS
 ```
 
-You will see `한글 바이오스 켜짐! (HANBIOS)`. Run it once per boot (it can go in
+You will see `한글 바이오스 켜짐! (HANBIOS)`. Press **Shift+Space** to type
+Hangul. For example `dkssudgktpdy` gives `안녕하세요`. Run it once per boot (it can go in
 `AUTOEXEC.BAT` / `FDAUTO.BAT`). To unload it, reboot.
 
 For MDIR III, set **한글코드 (Hangul code)** to **완성형 (wansung)** in MSET.
@@ -48,8 +58,9 @@ For MDIR III, set **한글코드 (Hangul code)** to **완성형 (wansung)** in M
 - VGA only, 80x25 text only.
 - Shows KS X 1001 wansung (2,350 Hangul syllables and symbol rows A1-AC).
   Johab is not supported.
-- Screen output only. Typing Hangul (an input method) is not included.
-- Uses about 135 KB of conventional memory (mostly the font).
+- Only syllables in the 2,350 set can be typed (others show a mark).
+- The Korean 한/영 key is not used; use Shift+Space.
+- Uses about 140 KB of conventional memory (mostly the font).
 - Tested on FreeDOS 1.4 in VMware Workstation. Real hardware is not tested yet.
 
 ### Build
@@ -88,9 +99,12 @@ HANBIOS는 도스에서 한글이 보이게 해 주는 작은 상주 프로그�
 한 번 띄워 두면, 완성형(KS X 1001) 한글을 출력하는 도스 프로그램이
 깨진 기호 대신 진짜 한글로 나옵니다.
 
+한글 입력도 됩니다. **Shift+Space**로 한/영을 바꾸고, 두벌식 자판으로 칩니다.
+
 옛날 도스 프로그램의 한글 화면을 다시 보려고 만들었습니다.
-그 시절 국민 탐색기 **MDIR III 3.10**으로 시험했고, 메뉴, 상태줄,
-셰어웨어 안내창, F12 메뉴까지 모두 한글로 나옵니다.
+그 시절 국민 탐색기 **MDIR III 3.10**으로 시험했고(메뉴, 상태줄,
+셰어웨어 안내창, F12 메뉴까지 모두 한글), mTCP 텔넷으로 PC통신 대화실에
+접속해서 한글로 채팅도 해 봤습니다.
 
 ### 어떻게 돌아가나요
 
@@ -103,6 +117,10 @@ HANBIOS는 도스에서 한글이 보이게 해 주는 작은 상주 프로그�
   HANBIOS는 타이머마다 확인해서 원래대로 되돌립니다.
 - 한글 도스 프로그램은 낮은 제어 코드(`01`~`06`, `10`, `15`~`17`, `19`)로
   선을 그립니다. HANBIOS는 이 글자들을 선 모양으로 그립니다.
+- 한글 입력은 INT 16h를 가로채서 합니다. 자모를 두벌식으로 모아 글자를
+  만들고, 다 된 글자는 완성형 두 바이트로 프로그램에 넘깁니다. 치는 중인
+  글자는 커서 자리에 색을 뒤집어 보여 주고, 한글 모드일 때는 오른쪽 아래에
+  `한` 표시가 뜹니다. 백스페이스는 치는 중인 글자를 한 자모씩 지웁니다.
 
 ### 쓰는 법
 
@@ -112,7 +130,8 @@ HANBIOS는 도스에서 한글이 보이게 해 주는 작은 상주 프로그�
 HANBIOS
 ```
 
-`한글 바이오스 켜짐! (HANBIOS)`가 나오면 성공입니다. 부팅할 때마다
+`한글 바이오스 켜짐! (HANBIOS)`가 나오면 성공입니다. **Shift+Space**를 누르고
+`dkssudgktpdy`를 치면 `안녕하세요`가 나옵니다. 부팅할 때마다
 한 번 실행하면 됩니다(`AUTOEXEC.BAT`, `FDAUTO.BAT`에 넣어도 됩니다).
 끄려면 재부팅하세요.
 
@@ -122,8 +141,9 @@ MDIR III는 MSET에서 **한글코드**를 **완성형**으로 맞춰 주세요.
 
 - VGA, 80x25 글자 화면만 됩니다.
 - 완성형(한글 2,350자와 기호 A1~AC 줄)만 됩니다. 조합형은 안 됩니다.
-- 화면에 보여 주기만 합니다. 한글 입력은 아직 없습니다.
-- 기본 메모리를 약 135KB 씁니다(대부분 글꼴).
+- 완성형 2,350자에 있는 글자만 칠 수 있습니다(없는 글자는 표시만 됩니다).
+- 키보드의 한/영 키는 쓰지 않습니다. Shift+Space를 쓰세요.
+- 기본 메모리를 약 140KB 씁니다(대부분 글꼴).
 - VMware Workstation의 FreeDOS 1.4에서 시험했습니다. 실제 옛날 PC에서는
   아직 시험하지 않았습니다.
 
