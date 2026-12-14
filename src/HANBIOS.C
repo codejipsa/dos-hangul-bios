@@ -30,6 +30,7 @@ typedef void (__interrupt __far *ISR)();
 
 static ISR old10, old1c, old2f, old16;
 static unsigned char hanMode, compOn, comp[2];
+static unsigned char engMode;          /* 1 = English screen: no Hangul pairs (like ENG of Hangul DOS) */
 static unsigned fontSeg;
 static unsigned char romfont[4096];
 static unsigned char shadow[COLS * ROWS * 2];
@@ -165,7 +166,7 @@ static void draw_row(int row, int curCol)
       unsigned char fg = at & 15, bg = (at >> 4) & (blinkOff ? 15 : 7);
       unsigned char __far *hg = 0;
       int w = 1;
-      if (ch >= 0xA1 && col + 1 < COLS) {
+      if (!engMode && ch >= 0xA1 && col + 1 < COLS) {
         hg = hanglyph(ch, cells[col * 2 + 2]);
         if (hg) w = 2;
       }
@@ -359,6 +360,7 @@ static void __interrupt __far int1c(void)
 static void __interrupt __far int2f(union INTPACK r)
 {
   if (r.h.ah == 0xC7 && r.h.al == 0) { r.h.al = 0xFF; r.w.bx = 0x4842; return; }
+  if (r.h.ah == 0xC7 && r.h.al == 1) { engMode = r.h.bl ? 1 : 0; forceAll = 1; return; }
   _chain_intr(old2f);
 }
 
@@ -577,13 +579,22 @@ int main(int argc, char **argv)
   int stackmark;
   char exe[128];
 
-  (void)argc;
   strncpy(exe, argv[0], sizeof exe - 1); exe[sizeof exe - 1] = 0;
   keep = (unsigned)(FP_SEG((void __far *)romfont) - _psp) + (((unsigned)&stackmark + 512u) >> 4) + 1;
 
   r.x.ax = 0xC700;
   int86(0x2F, &r, &r);
   if (r.h.al == 0xFF && r.x.bx == 0x4842) {
+    if (argc > 1) {
+      char c = argv[1][0] == '/' || argv[1][0] == '-' ? argv[1][1] : argv[1][0];
+      if (c == 'e' || c == 'E' || c == 'h' || c == 'H') {
+        r.x.ax = 0xC701; r.h.bl = (unsigned char)(c == 'e' || c == 'E');
+        int86(0x2F, &r, &r);
+        say(r.h.bl ? "HANBIOS: English screen (HAN = back to Hangul)\r\n"
+                   : "HANBIOS: Hangul screen\r\n");
+        return 0;
+      }
+    }
     say("HANBIOS is already loaded.\r\n");
     return 1;
   }

@@ -60,6 +60,10 @@ For MDIR III, set **한글코드 (Hangul code)** to **완성형 (wansung)** in M
   Johab is not supported.
 - Only syllables in the 2,350 set can be typed (others show a mark).
 - The Korean 한/영 key is not used; use Shift+Space.
+- English programs that draw boxes with line characters (for example DOOM
+  SETUP) show broken Hangul, just like Hangul DOS did. Run `HANBIOS E` to
+  switch to an English screen and `HANBIOS H` to go back (the old `ENG` and
+  `HAN` commands).
 - Uses about 140 KB of conventional memory (mostly the font).
 - Tested on FreeDOS 1.4 in VMware Workstation. Real hardware is not tested yet.
 
@@ -143,6 +147,9 @@ MDIR III는 MSET에서 **한글코드**를 **완성형**으로 맞춰 주세요.
 - 완성형(한글 2,350자와 기호 A1~AC 줄)만 됩니다. 조합형은 안 됩니다.
 - 완성형 2,350자에 있는 글자만 칠 수 있습니다(없는 글자는 표시만 됩니다).
 - 키보드의 한/영 키는 쓰지 않습니다. Shift+Space를 쓰세요.
+- 선 문자로 상자를 그리는 영문 프로그램(예: 둠 SETUP)은 그 시절 한글 도스처럼
+  테두리가 "괴괴괴"로 보입니다. `HANBIOS E`로 영문 화면, `HANBIOS H`로 한글
+  화면으로 돌아옵니다(그 시절 `ENG`, `HAN` 명령).
 - 기본 메모리를 약 140KB 씁니다(대부분 글꼴).
 - VMware Workstation의 FreeDOS 1.4에서 시험했습니다. 실제 옛날 PC에서는
   아직 시험하지 않았습니다.
