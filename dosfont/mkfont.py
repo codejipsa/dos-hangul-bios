@@ -1,5 +1,5 @@
 # Copyright 2026 codejipsa. Licensed under the Apache License, Version 2.0.
-# 2026-12-15: builds the KS X 1001 (Wansung) font files from GNU Unifont 16x16 glyphs
+# builds the KS X 1001 (Wansung) font files from GNU Unifont 16x16 glyphs
 # HANFONT.BIN: symbol rows A1-AC (12 rows) + Hangul rows B0-C8 (25 rows), 94 chars per row, 32 bytes (16x16) per char
 # ENGFONT.BIN: codes 0-255 as 8x16, 16 bytes per char (only 0x20-0x7E filled)
 import gzip, sys
@@ -23,12 +23,12 @@ def wide(cp):
     out = bytearray()
     box = 0x2500 <= cp <= 0x257F or 0x2580 <= cp <= 0x259F
     for r in rows:
-        if box:  # 2026-12-15: box drawing characters are stretched to double width
+        if box:  # box drawing characters are stretched to double width
             v = 0
             for i in range(8):
                 if r & (0x80 >> i):
                     v |= 0xC000 >> (i * 2)
-        else:  # 2026-12-15: other glyphs are centered
+        else:  # other glyphs are centered
             v = r << 4
         out += v.to_bytes(2, "big")
     return bytes(out)
